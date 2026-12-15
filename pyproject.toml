@@ -1,0 +1,22 @@
+[project]
+name = "wxq-notify"
+version = "0.1.0"
+description = "Windows desktop alerts for the unread chat badge in WXQ"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "pillow>=12.1",
+    "winrt-windows-data-xml-dom>=3.2",
+    "winrt-windows-graphics>=4!10.0.28000.3231",
+    "winrt-windows-graphics-capture-interop>=4.0.0",
+    "winrt-windows-graphics-directx>=4!10.0.28000.3231",
+    "winrt-windows-graphics-directx-direct3d11-interop>=4.1.0",
+    "winrt-windows-graphics-imaging>=4!10.0.28000.3231",
+    "winrt-windows-storage-streams>=4!10.0.28000.3231",
+    "winrt-windows-ui-notifications>=3.2",
+]
+
+[dependency-groups]
+dev = ["pytest>=8", "ruff>=0.12"]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
