@@ -44,3 +44,24 @@ def test_foreground_badge_is_handled_but_does_not_start_cooldown():
         if latch.update(frame, foreground=t < 2, now=t)
     ]
     assert alerts == [8]
+
+
+def test_new_cards_win_over_badge_and_cooldown():
+    latch = BadgeLatch()
+    assert latch.update(True, digits=60, new_card=True, now=0, foreground=False)
+    assert not latch.update(True, digits=254, now=0.6, foreground=False)
+    assert latch.update(True, digits=254, new_card=True, now=1, foreground=False)
+    assert not latch.update(True, digits=1, now=1.5, foreground=False)
+    assert not latch.update(True, digits=1, now=4, foreground=False)
+    assert not latch.update(True, digits=1, new_card=True, now=5, foreground=True)
+    assert not latch.update(True, digits=1, now=6, foreground=False)
+
+
+def test_stable_count_change_without_card():
+    latch = BadgeLatch()
+    masks = [255, 255, 254, 512, 255, 512, 512, 512]
+    assert [
+        t
+        for t, d in enumerate(masks)
+        if latch.update(True, digits=d, foreground=False, now=t)
+    ] == [1, 6]

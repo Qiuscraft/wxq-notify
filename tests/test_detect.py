@@ -1,5 +1,5 @@
 import pytest
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, ImageFont
 
 from wxq_notify.detect import Sample, inspect_frame
 from wxq_notify.latch import BadgeLatch
@@ -56,3 +56,36 @@ def test_detection_to_alert():
     assert [
         i for i, v in enumerate(frames) if latch.update(v, foreground=False, now=i * 2)
     ] == [2, 9]
+
+
+def numbered(count):
+    image = Image.new("RGB", (1920, 991), "#5473a6")
+    draw = ImageDraw.Draw(image)
+    draw.rectangle((430, 937, 457, 956), fill="#ffe897")
+    draw.polygon([(439, 955), (448, 955), (444, 961)], fill="#ffe897")
+    draw.text(
+        (444, 946),
+        str(count),
+        anchor="mm",
+        fill="#ac622f",
+        font=ImageFont.load_default(14),
+    )
+    return image
+
+
+@pytest.mark.parametrize("count", [1, 2, 8, 9, 10, 18, 99])
+@pytest.mark.parametrize("size", [(1920, 991), (1280, 661), (2560, 1321)])
+def test_unread_replaces_three_dots(count, size):
+    reading = inspect_frame(numbered(count).resize(size))
+    assert reading.visible
+    assert reading.digits
+
+
+def test_counter_change_rearms():
+    latch = BadgeLatch()
+    readings = [inspect_frame(numbered(n)) for n in [9, 9, 10, 10, 10]]
+    assert [
+        i
+        for i, r in enumerate(readings)
+        if latch.update(r.visible, digits=r.digits, now=i, foreground=False)
+    ] == [1, 3]

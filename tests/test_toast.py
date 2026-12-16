@@ -50,3 +50,12 @@ def test_registration_error(notifier):
     with pytest.raises(RuntimeError, match="无法发送 Windows 通知"):
         toast.notify()
     notifier.show.assert_not_called()
+
+
+def test_message_is_only_text(notifier):
+    message = "测试棋友：<text> & 你好\x01"
+    toast.notify(message=message)
+    notification = notifier.show.call_args.args[0]
+    xml = ElementTree.fromstring(notification.content.get_xml())
+    lines = xml.findall("./visual/binding/text")
+    assert [line.text for line in lines] == ["王者万象棋有未读消息", message[:-1]]

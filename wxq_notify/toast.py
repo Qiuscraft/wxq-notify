@@ -1,7 +1,8 @@
-"""Native Windows alerts; no game content is included in the payload."""
+"""Native Windows alerts, with optional locally recognized message text."""
 
 import winreg
 from functools import cache
+from xml.etree import ElementTree as ET
 
 from winrt.windows.data.xml.dom import XmlDocument
 from winrt.windows.ui.notifications import (
@@ -23,10 +24,12 @@ def _register() -> None:
         winreg.SetValueEx(key, "DisplayName", 0, winreg.REG_SZ, APP_NAME)
 
 
-def notify(*, test: bool = False) -> None:
+def notify(*, test: bool = False, message: str = "") -> None:
     """Submit a local toast, or raise RuntimeError if Windows rejects it."""
     title = "测试通知" if test else "王者万象棋有未读消息"
     body = "Windows 桌面通知正常。" if test else "请切回游戏查看聊天。"
+    if message and not test:
+        body = "".join(c for c in message if c.isprintable() or c == "\n")[:200] or body
     try:
         _register()
         notifier = ToastNotificationManager.create_toast_notifier(APP_ID)
@@ -42,11 +45,13 @@ def notify(*, test: bool = False) -> None:
                 f"通知已禁用，请检查 Windows 设置 > 系统 > 通知 > {APP_NAME}。"
             )
         document = XmlDocument()
-        document.load_xml(
-            '<toast><visual><binding template="ToastGeneric">'
-            f"<text>{title}</text><text>{body}</text>"
-            "</binding></visual></toast>"
+        toast = ET.Element("toast")
+        binding = ET.SubElement(
+            ET.SubElement(toast, "visual"), "binding", template="ToastGeneric"
         )
+        ET.SubElement(binding, "text").text = title
+        ET.SubElement(binding, "text").text = body
+        document.load_xml(ET.tostring(toast, encoding="unicode"))
         notifier.show(ToastNotification(document))
     except OSError as exc:
         raise RuntimeError(f"无法发送 Windows 通知：{exc}") from exc

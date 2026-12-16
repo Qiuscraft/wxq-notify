@@ -1,5 +1,6 @@
 """Desktop controls and the single-threaded capture loop."""
 
+import json
 import os
 import tkinter as tk
 from pathlib import Path
@@ -8,9 +9,12 @@ from tkinter import messagebox, ttk
 
 from PIL import Image, ImageDraw, ImageTk
 
-from .capture import Capture
+from .capture import Capture, game_window, user32
+from .cards import CardTracker, find_cards
+from .chat import FriendChat
 from .detect import Sample, inspect_frame
 from .latch import BadgeLatch
+from .ocr import message_text
 from .toast import APP_NAME, notify
 
 CONFIG = Path(os.environ["LOCALAPPDATA"]) / "wxq-notify" / "sample.json"
@@ -101,6 +105,17 @@ class Monitor:
         self.root = root
         self.capture = Capture()
         self.latch = BadgeLatch()
+        self.cards = CardTracker()
+        self.preferences = CONFIG.with_name("preferences.json")
+        try:
+            prefs = json.loads(self.preferences.read_text(encoding="utf-8"))
+            if not isinstance(prefs, dict):
+                prefs = {}
+        except (OSError, ValueError):
+            prefs = {}
+        self.details = tk.BooleanVar(root, value=prefs.get("details", True) is True)
+        self.screen = tk.BooleanVar(root, value=prefs.get("screen") is True)
+        self.chat = FriendChat()
         self.paused = self.calibrating = False
         self.latest = None
         self.photo = None
@@ -136,8 +151,9 @@ class Monitor:
         self.toggle.pack(side="right")
         self.status = tk.Label(body, text="正在连接游戏", bg=BG, fg=MUTED, anchor="w")
         self.status.pack(fill="x", pady=(10, 12))
+        self.visual = tk.Frame(body, bg=BG)
         self.preview = tk.Canvas(
-            body,
+            self.visual,
             width=self.width,
             height=self.height,
             highlightthickness=0,
@@ -145,7 +161,7 @@ class Monitor:
         )
         self.preview.pack()
         self.blank("等待画面")
-        controls = tk.Frame(body, bg=BG)
+        controls = tk.Frame(self.visual, bg=BG)
         controls.pack(fill="x", pady=(13, 16))
         self.mode = tk.Label(controls, bg=BG, fg=INK)
         self.mode.pack(side="left")
@@ -158,6 +174,21 @@ class Monitor:
         )
         self.reset.pack(side="right", padx=8)
         self.show_mode()
+        self.options = options = tk.Frame(body, bg=BG)
+        options.pack(fill="x", pady=(0, 14))
+        for label, var, side in [
+            ("通知显示消息内容", self.details, "left"),
+            ("备用画面识别", self.screen, "right"),
+        ]:
+            tk.Checkbutton(
+                options,
+                text=label,
+                variable=var,
+                fg=INK,
+                bg=BG,
+                activebackground=BG,
+                command=self.change_mode if var is self.screen else self.save_options,
+            ).pack(side=side)
         ttk.Separator(body).pack(fill="x")
         footer = tk.Frame(body, bg=BG)
         footer.pack(fill="x", pady=(14, 0))
@@ -166,7 +197,36 @@ class Monitor:
         ttk.Button(footer, text="测试通知", command=lambda: self.send(test=True)).pack(
             side="right"
         )
+        self.show_source()
         self.timer = self.root.after(50, self.poll)
+
+    def show_source(self):
+        if self.screen.get():
+            self.visual.pack(before=self.options)
+        else:
+            self.visual.pack_forget()
+        if not self.paused:
+            self.status.config(
+                text="正在连接游戏" if self.screen.get() else "正在检查好友私聊"
+            )
+
+    def change_mode(self):
+        self.capture.close()
+        self.blank("等待画面")
+        self.pick.config(state="disabled")
+        self.latch = BadgeLatch()
+        self.cards = CardTracker()
+        self.chat = FriendChat()
+        self.show_source()
+        self.save_options()
+
+    def save_options(self):
+        prefs = {"details": self.details.get(), "screen": self.screen.get()}
+        try:
+            self.preferences.parent.mkdir(parents=True, exist_ok=True)
+            self.preferences.write_text(json.dumps(prefs), encoding="utf-8")
+        except OSError as exc:
+            messagebox.showerror("无法保存设置", str(exc), parent=self.root)
 
     def show_mode(self):
         self.mode.config(text="自定义取色" if self.sample else "大厅自动识别")
@@ -215,6 +275,7 @@ class Monitor:
             self.capture.close()
             self.unavailable("已暂停")
         else:
+            self.chat = FriendChat()
             self.status.config(text="正在连接游戏")
 
     def unavailable(self, reason):
@@ -223,9 +284,9 @@ class Monitor:
         self.pick.config(state="disabled")
         self.blank("监测已暂停" if self.paused else "等待游戏画面")
 
-    def send(self, *, test=False):
+    def send(self, *, test=False, message=""):
         try:
-            notify(test=test)
+            notify(test=test, message=message)
         except RuntimeError as exc:
             self.history.config(text="通知失败，检查系统设置", fg=AMBER)
             if test:
@@ -241,10 +302,22 @@ class Monitor:
         self.pick.config(state="normal")
         reading = inspect_frame(image, self.sample)
         foreground = self.capture.foreground
-        if self.latch.update(reading.visible, foreground=foreground, now=monotonic()):
-            self.send()
+        now = monotonic()
+        boxes = find_cards(image)
+        fresh = self.cards.new_cards([image.crop(box) for box in boxes], now)
+        if self.latch.update(
+            reading.visible,
+            foreground=foreground,
+            now=now,
+            digits=reading.digits,
+            new_card=bool(fresh),
+        ):
+            texts = [message_text(card) for card in fresh] if self.details.get() else []
+            self.send(message="\n".join(filter(None, texts)))
         where = "游戏前台 · 静默" if foreground else "后台监测中"
-        if reading.visible is None:
+        if boxes:
+            self.status.config(text=f"{where}    /    消息卡片  {len(boxes)}", fg=AMBER)
+        elif reading.visible is None:
             self.status.config(
                 text="等待大厅聊天入口" if not self.sample else "等待标记区域可见",
                 fg=MUTED,
@@ -272,10 +345,31 @@ class Monitor:
         self.preview.delete("all")
         self.preview.create_image(0, 0, image=self.photo, anchor="nw")
 
+    def check_chat(self):
+        hwnd = game_window()
+        foreground = bool(hwnd and user32.GetForegroundWindow() == hwnd)
+        messages = self.chat.poll(details=self.details.get() and not foreground)
+        if messages and not foreground:
+            self.send(message="\n".join(messages[-3:]).strip())
+        if self.chat.retrying:
+            self.status.config(text="好友私聊  /  缓存读取重试中", fg=AMBER)
+        elif not hwnd:
+            self.status.config(text="好友私聊  /  等待游戏启动", fg=MUTED)
+        elif not self.chat.ready:
+            self.status.config(text="好友私聊  /  等待本地聊天缓存", fg=MUTED)
+        else:
+            state = "游戏前台 · 静默" if foreground else "后台监测中"
+            if user32.IsIconic(hwnd):
+                state = "游戏已最小化 · 监测中"
+            self.status.config(text=f"好友私聊  /  {state}", fg=GREEN)
+
     def poll(self):
         delay = 520
         try:
             if not self.paused and not self.calibrating:
+                if not self.screen.get():
+                    self.check_chat()
+                    return
                 image = self.capture.read()
                 if image is not None:
                     if not image.getbbox():
@@ -289,7 +383,9 @@ class Monitor:
                 if not getattr(exc, "winerror", None)
                 else f"窗口捕获失败 ({exc.winerror})"
             )
-            self.unavailable(reason[:24])
+            self.unavailable(
+                reason[:24] if self.screen.get() else "好友私聊缓存不可用，重试中"
+            )
             delay = 1800
         finally:
             self.timer = self.root.after(delay, self.poll)

@@ -44,6 +44,74 @@ class Reading:
     visible: bool | None
     preview: Box
     targets: tuple[Box, ...]
+    digits: int | None = None
+
+
+def _numbered_bubble(image: Image.Image) -> Reading | None:
+    """The entire three-dot bubble turns gold and contains the unread count."""
+    w, h = image.size
+    left, right = round(h * 0.29), min(w, round(h * 0.65))
+    if right - left < 32:
+        return None
+    # Normalize the toolbar, then look for the gold top edge, away from
+    # the changing digits and the four decorative rays outside the bubble.
+    top = h - round(h * 0.09)
+    strip = image.crop((left, top, right, h)).resize(
+        (360, 90), Image.Resampling.BILINEAR
+    )
+    pixels = strip.load()
+
+    def gold(x, y):
+        r, g, b = pixels[x, y]
+        return r >= 218 and g >= 182 and 45 <= r - b <= 156 and g - b >= 32
+
+    for y in range(8, 60):
+        x = 0
+        while x < 360:
+            if not gold(x, y):
+                x += 1
+                continue
+            start = x
+            while x < 360 and gold(x, y):
+                x += 1
+            width = x - start
+            cx = (start + x) // 2
+            scale = (290 + cx) / 448
+            if not 23 * scale <= width <= 42 * scale:
+                continue
+            cy = y + round(9 * scale)
+            if abs(90 - cy - 44 * scale) > 5 or cy + round(14 * scale) >= 90:
+                continue
+            dx, dy = round(10 * scale), round(7 * scale)
+            if not all(gold(cx + i, cy + j) for i in (-dx, dx) for j in (-dy, dy)):
+                continue
+            if gold(cx, cy + round(14 * scale)):
+                continue
+            glyph = (
+                strip.crop((cx - dx, cy - dy, cx + dx, cy + dy))
+                .resize((20, 14))
+                .getchannel("G")
+            )
+            # Compare the strokes, not a particular count or a hardcoded digit.
+            bits = int.from_bytes(
+                glyph.point(lambda v: 255 if v < 181 else 0, mode="1").tobytes()
+            )
+            if not 5 <= bits.bit_count() <= 160:
+                continue
+            px = left + round(cx * (right - left) / 360)
+            py = top + round(cy * (h - top) / 90)
+            unit = scale * h / 1000
+
+            def box(a, b, c, d, *, px=px, py=py, unit=unit):
+                return (
+                    px + round(a * unit),
+                    py + round(b * unit),
+                    px + round(c * unit),
+                    py + round(d * unit),
+                )
+
+            return Reading(True, box(-155, -41, 37, 31), (box(-18, -13, 18, 16),), bits)
+    return None
 
 
 def _bubble(image: Image.Image) -> tuple[int, int] | None:
@@ -119,6 +187,9 @@ def inspect_frame(image: Image.Image, sample: Sample | None = None) -> Reading:
             matches >= max(5, 0.12 * tile.width * tile.height), preview, (box,)
         )
 
+    numbered = _numbered_bubble(image)
+    if numbered:
+        return numbered
     anchor = _bubble(image)
     x, y = anchor or (round(0.444 * h), round(0.955 * h))
     scale = x / 592
